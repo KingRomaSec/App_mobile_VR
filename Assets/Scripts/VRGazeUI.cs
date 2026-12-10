@@ -152,6 +152,9 @@ public class VRGazeController
 
     public GazeButton Hovered { get; private set; }
 
+    /// <summary>Position du regard dans le bouton visé (0..1, origine en bas à gauche).</summary>
+    public Vector2 HoverLocal => _hoverLocal;
+
     private readonly List<GazeButton> _buttons = new List<GazeButton>();
     private readonly Camera _camera;
     private readonly Transform _reticleRoot;

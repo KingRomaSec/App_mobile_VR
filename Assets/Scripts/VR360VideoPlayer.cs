@@ -58,7 +58,7 @@ public class VR360VideoPlayer : MonoBehaviour
     [Tooltip("Épingle l'application et empêche d'en sortir (✕ et Retour ne quittent plus).")]
     [SerializeField] private bool kioskMode = false;
 
-    private const int TilesPerPage = 6;
+    private const int TilesPerPage = 12;
     private const string FormatPrefsPrefix = "vrkiosk.format.";
 
     private static readonly string[] FormatNames =
@@ -71,7 +71,7 @@ public class VR360VideoPlayer : MonoBehaviour
         "Écran 3D côte à côte",
     };
 
-    private enum AppState { Library, Player }
+    private enum AppState { Home, Library, Player, AppView }
 
     // Composants
     private VideoPlayer _videoPlayer;
@@ -86,10 +86,11 @@ public class VR360VideoPlayer : MonoBehaviour
     private Renderer _screenRenderer;
 
     // État
-    private AppState _state = AppState.Library;
+    private AppState _state = AppState.Home;
     private List<VideoEntry> _videos = new List<VideoEntry>();
     private int _page;
     private VideoEntry _current;
+    private bool _loopVideo;            // false = enchaîne sur la vidéo suivante à la fin
     private VideoFormat _format = VideoFormat.Stereo360SBS;
     private string _playerMessage = "";
     private int _volumePercent = -1;
@@ -104,6 +105,34 @@ public class VR360VideoPlayer : MonoBehaviour
     private float _pressStart;
     private bool _headsetDown;
     private bool _headsetUp;
+
+    // Interface : accueil (applications du téléphone)
+    private const int AppsPerPage = 18;
+    private Canvas _homeCanvas;
+    private Text _homeStatus;
+    private Text _homePageLabel;
+    private GazeButton _defaultHomeButton;
+    private List<AppEntry> _apps = new List<AppEntry>();
+    private int _appPage;
+    private bool _libraryLoaded;
+    private readonly List<GazeButton> _appButtons = new List<GazeButton>();
+    private readonly List<RawImage> _appIcons = new List<RawImage>();
+    private readonly List<Text> _appNames = new List<Text>();
+    private readonly Dictionary<string, Texture2D> _iconCache = new Dictionary<string, Texture2D>();
+
+    // Interface : application du téléphone affichée dans le casque (écran virtuel)
+    private Canvas _appCanvas;
+    private Text _appTitle;
+    private Text _appHint;
+    private RawImage _appImageLandscape, _appImagePortrait;
+    private GazeButton _appScreenLandscape, _appScreenPortrait;
+    private GazeButton _orientationButton;
+    private Texture2D _appTexture;
+    private bool _appPortrait;
+    private bool _appTouching;
+    private Vector2 _appTouchPos;
+    private AppEntry _currentApp;
+    private const int AppLongSide = 1280, AppShortSide = 720;
 
     // Interface : bibliothèque
     private Canvas _libraryCanvas;
@@ -122,6 +151,7 @@ public class VR360VideoPlayer : MonoBehaviour
     private Text _infoLabel;
     private Image _progressFill;
     private GazeButton _playPauseButton;
+    private GazeButton _loopButton;
 
     #region CYCLE DE VIE
 
@@ -137,11 +167,14 @@ public class VR360VideoPlayer : MonoBehaviour
         SetupKioskDisplay();
         ConfigureVideoPlayer();
         SetupVideoSurfaces();
+        BuildHomeUI();
+        BuildAppViewUI();
         BuildLibraryUI();
         BuildControlsUI();
 
         _gaze = new VRGazeController(_camera) { DwellEnabled = gazeDwellClick, DwellTime = gazeDwellTime };
         foreach (var b in _tileButtons) _gaze.Register(b);
+        foreach (var b in _appButtons) _gaze.Register(b);
         RegisterAllButtons();
     }
 
@@ -151,9 +184,10 @@ public class VR360VideoPlayer : MonoBehaviour
         StartHeadsetButtonBridge();
         if (!kioskMode) AndroidGallery.StopLockTask();
 
-        ShowLibrary();
+        AndroidLauncher.ConsumeHomeIntent();
+        AppStream.Connect();
+        ShowHome();
         StartCoroutine(PlacePanelsNextFrame());
-        StartCoroutine(InitialLibraryLoad());
     }
 
     private void Update()
@@ -166,6 +200,7 @@ public class VR360VideoPlayer : MonoBehaviour
         HandleInputs();
 
         if (_state == AppState.Player) UpdatePlayerUI();
+        if (_state == AppState.AppView) UpdateAppView();
     }
 
     private void OnApplicationFocus(bool hasFocus)
@@ -176,6 +211,7 @@ public class VR360VideoPlayer : MonoBehaviour
 
         // Retour des réglages Android : la permission a pu être accordée entre-temps
         if (_state == AppState.Library && _permissionAsked) RefreshLibrary();
+        if (_state == AppState.Home) RenderHomePage();
     }
 
     private void OnApplicationPause(bool isPaused)
@@ -187,6 +223,16 @@ public class VR360VideoPlayer : MonoBehaviour
         else
         {
             ApplyAndroidImmersiveMode();
+            if (_homeCanvas == null) return;
+
+            // Bouton Home du téléphone : retour au menu des applications
+            if (AndroidLauncher.ConsumeHomeIntent() || _state == AppState.Home)
+            {
+                if (_state == AppState.Player) StopVideo();
+                ShowHome();
+            }
+            // Au retour d'une autre application, l'interface se replace devant le regard
+            StartCoroutine(PlacePanelsNextFrame());
         }
     }
 
@@ -391,6 +437,9 @@ public class VR360VideoPlayer : MonoBehaviour
         if (Input.GetKeyDown(KeyCode.Space)) down = true;
         if (Input.GetKeyUp(KeyCode.Space)) up = true;
 
+        // Application affichée dans le casque : l'appui devient un toucher sur son écran
+        if (_state == AppState.AppView && HandleAppTouch(down, up)) return;
+
         if (down && !_pressed)
         {
             _pressed = true;
@@ -428,15 +477,12 @@ public class VR360VideoPlayer : MonoBehaviour
             return;
         }
 
-        // Appui sans viser de bouton pendant la lecture : affiche / masque les commandes
-        if (_state == AppState.Player)
-        {
-            if (_controlsCanvas.gameObject.activeSelf) HideControls();
-            else ShowControls();
-        }
+        // Appui sans viser de bouton : l'image et les commandes reviennent devant le regard
+        if (_state == AppState.Player) ShowControls();
+        CenterOnGaze();
     }
 
-    /// <summary>Retour : lecteur → bibliothèque, bibliothèque → quitter l'application.</summary>
+    /// <summary>Retour : lecteur → bibliothèque → accueil (l'accueil ne se quitte pas : c'est le menu du téléphone).</summary>
     private void GoBack()
     {
         if (_state == AppState.Player)
@@ -444,10 +490,9 @@ public class VR360VideoPlayer : MonoBehaviour
             StopVideo();
             ShowLibrary();
         }
-        else if (!kioskMode)
+        else if (_state == AppState.Library || _state == AppState.AppView)
         {
-            Debug.Log("[App] Fermeture.");
-            Application.Quit();
+            ShowHome();
         }
     }
 
@@ -468,39 +513,55 @@ public class VR360VideoPlayer : MonoBehaviour
 
     #region RECENTRAGE
 
+    /// <summary>Ramène l'image, la bibliothèque et les commandes devant le regard actuel.</summary>
     public void RecenterView()
     {
-        if (IsCardboardActive) Api.Recenter();
+        CenterOnGaze();
+    }
 
-        var inputSubsystems = new List<UnityEngine.XR.XRInputSubsystem>();
-        SubsystemManager.GetSubsystems(inputSubsystems);
-        foreach (var subsystem in inputSubsystems) subsystem.TryRecenter();
+    private void CenterOnGaze()
+    {
+        PlaceInFront(_homeCanvas.transform, 2.4f, 0f);
+        PlaceInFront(_appCanvas.transform, 2.4f, 0f);
+        PlaceInFront(_libraryCanvas.transform, 2.4f, 0f);
+        PlaceInFront(_controlsCanvas.transform, 2.0f, -0.8f);
+        PlaceScreen();
 
-        // Replace l'interface devant l'utilisateur une fois la nouvelle orientation appliquée
-        StartCoroutine(PlacePanelsNextFrame());
+        // Vidéos 360°/180° : l'avant de la vidéo se place dans la direction du regard (l'horizon reste droit)
+        Vector3 forward = _camera.transform.forward;
+        forward.y = 0f;
+        if (forward.sqrMagnitude > 0.001f && targetSphereRenderer != null)
+        {
+            targetSphereRenderer.transform.rotation = Quaternion.LookRotation(forward.normalized, Vector3.up);
+        }
     }
 
     private IEnumerator PlacePanelsNextFrame()
     {
+        // Attend que le suivi de tête ait fourni une première orientation
         yield return null;
         yield return null;
-        PlaceInFront(_libraryCanvas.transform, 2.4f, 0f);
-        PlaceInFront(_controlsCanvas.transform, 2.0f, -0.75f);
-        PlaceScreen();
+        CenterOnGaze();
     }
 
-    /// <summary>Place un objet face à l'utilisateur, dans la direction horizontale du regard.</summary>
+    /// <summary>
+    /// Place un objet face à l'utilisateur, dans la direction exacte du regard (y compris vers le haut
+    /// ou le bas), sans inclinaison latérale. "height" décale l'objet vers le bas/haut du champ de vision.
+    /// </summary>
     private void PlaceInFront(Transform t, float distance, float height)
     {
         Vector3 head = _camera.transform.position;
         Vector3 forward = _camera.transform.forward;
-        forward.y = 0f;
-        if (forward.sqrMagnitude < 0.001f) forward = Vector3.forward;
-        forward.Normalize();
 
-        Vector3 pos = head + forward * distance + Vector3.up * height;
-        t.position = pos;
-        t.rotation = Quaternion.LookRotation(pos - head, Vector3.up);
+        Vector3 right = Vector3.Cross(Vector3.up, forward);
+        // Regard très incliné (plus de 60° vers le haut ou le bas, ex. allongé) : l'horizon n'est plus
+        // une référence fiable, l'image s'aligne alors sur l'inclinaison de la tête.
+        if (right.sqrMagnitude < 0.25f) right = _camera.transform.right;
+        right.Normalize();
+        Vector3 up = Vector3.Cross(forward, right).normalized;
+
+        t.position = head + forward * distance + up * height;
+        t.rotation = Quaternion.LookRotation(forward, up);
     }
 
     #endregion
@@ -530,9 +591,9 @@ public class VR360VideoPlayer : MonoBehaviour
         targetSphereRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
 
         // Écran plat
-        var screen = GameObject.CreatePrimitive(PrimitiveType.Quad);
-        screen.name = "VR_FlatScreen";
-        Destroy(screen.GetComponent<Collider>());
+        // Maillage construit à la main : CreatePrimitive(Quad) exige MeshCollider, retiré du build par le stripping
+        var screen = new GameObject("VR_FlatScreen", typeof(MeshFilter), typeof(MeshRenderer));
+        screen.GetComponent<MeshFilter>().sharedMesh = CreateQuadMesh();
         _screenRenderer = screen.GetComponent<Renderer>();
         _screenMaterial = new Material(shader);
         _screenMaterial.SetFloat("_Cull", (float)UnityEngine.Rendering.CullMode.Off);
@@ -542,6 +603,22 @@ public class VR360VideoPlayer : MonoBehaviour
 
         targetSphereRenderer.gameObject.SetActive(false);
         screen.SetActive(false);
+    }
+
+    /// <summary>Quad 1 × 1 centré, face vers -Z (identique au Quad intégré de Unity).</summary>
+    private static Mesh CreateQuadMesh()
+    {
+        var mesh = new Mesh { name = "FlatScreenQuad" };
+        mesh.vertices = new[]
+        {
+            new Vector3(-0.5f, -0.5f, 0f), new Vector3(0.5f, -0.5f, 0f),
+            new Vector3(-0.5f, 0.5f, 0f), new Vector3(0.5f, 0.5f, 0f),
+        };
+        mesh.uv = new[] { new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0f, 1f), new Vector2(1f, 1f) };
+        mesh.normals = new[] { Vector3.back, Vector3.back, Vector3.back, Vector3.back };
+        mesh.triangles = new[] { 0, 3, 1, 3, 0, 2 };
+        mesh.RecalculateBounds();
+        return mesh;
     }
 
     private void ApplyFormat()
@@ -617,7 +694,7 @@ public class VR360VideoPlayer : MonoBehaviour
     private void ConfigureVideoPlayer()
     {
         _videoPlayer.playOnAwake = false;
-        _videoPlayer.isLooping = true;
+        _videoPlayer.isLooping = false;
         _videoPlayer.source = VideoSource.Url;
         _videoPlayer.skipOnDrop = true;
         _videoPlayer.renderMode = VideoRenderMode.RenderTexture;
@@ -630,6 +707,45 @@ public class VR360VideoPlayer : MonoBehaviour
 
         _videoPlayer.prepareCompleted += OnVideoPrepared;
         _videoPlayer.errorReceived += OnVideoError;
+        _videoPlayer.loopPointReached += OnVideoEnded;
+    }
+
+    /// <summary>Fin de la vidéo : enchaîne sur la suivante (sauf si « Boucle » est activé).</summary>
+    private void OnVideoEnded(VideoPlayer source)
+    {
+        if (_state != AppState.Player || _loopVideo) return;
+        if (_videos.Count > 1) PlayNeighbour(1);
+        else { source.Pause(); ShowControls(); }
+    }
+
+    /// <summary>Lit la vidéo suivante (+1) ou précédente (-1) de la bibliothèque.</summary>
+    private void PlayNeighbour(int direction)
+    {
+        if (_videos.Count == 0) return;
+        int index = _current != null ? _videos.FindIndex(v => v.path == _current.path) : -1;
+        index = index < 0 ? 0 : (index + direction + _videos.Count) % _videos.Count;
+        PlayVideo(_videos[index]);
+    }
+
+    private void PreviousVideo()
+    {
+        // Comme sur un lecteur classique : revient d'abord au début si la vidéo est déjà entamée
+        if (_videoPlayer.isPrepared && _videoPlayer.time > 3.0) Seek(0);
+        else PlayNeighbour(-1);
+    }
+
+    private void StopPlayback()
+    {
+        if (!_videoPlayer.isPrepared) return;
+        _videoPlayer.Pause();
+        Seek(0);
+    }
+
+    private void ToggleLoop()
+    {
+        _loopVideo = !_loopVideo;
+        _videoPlayer.isLooping = _loopVideo;
+        _loopButton.SetLabel(_loopVideo ? "Boucle : oui" : "Boucle : non");
     }
 
     private void PlayVideo(VideoEntry entry)
@@ -642,10 +758,12 @@ public class VR360VideoPlayer : MonoBehaviour
         ApplyFormat();
 
         _playerMessage = "Chargement...";
-        _videoTitle.text = entry.name;
+        int position = _videos.FindIndex(v => v.path == entry.path);
+        _videoTitle.text = position >= 0 ? $"{entry.name}   ({position + 1} / {_videos.Count})" : entry.name;
         ShowControls();
 
         _videoPlayer.Stop();
+        _videoPlayer.isLooping = _loopVideo;
         _videoPlayer.url = entry.path;
         _videoPlayer.Prepare();
         Debug.Log("[Video] Ouverture : " + entry.path);
@@ -766,9 +884,17 @@ public class VR360VideoPlayer : MonoBehaviour
         _state = AppState.Library;
         HideControls();
         ApplyFormat();
+        _homeCanvas.gameObject.SetActive(false);
+        _appCanvas.gameObject.SetActive(false);
         _libraryCanvas.gameObject.SetActive(true);
         PlaceInFront(_libraryCanvas.transform, 2.4f, 0f);
         RenderLibraryPage();
+
+        if (!_libraryLoaded)
+        {
+            _libraryLoaded = true;
+            StartCoroutine(InitialLibraryLoad());
+        }
     }
 
     private void RefreshLibrary()
@@ -808,7 +934,7 @@ public class VR360VideoPlayer : MonoBehaviour
             _tileNames[i].text = v.name;
             _tileInfos[i].text = FormatInfo(v);
 
-            if (v.id >= 0 && _thumbnails.TryGetValue(v.id, out Texture2D tex) && tex != null)
+            if (_thumbnails.TryGetValue(v.id, out Texture2D tex) && tex != null)
             {
                 _tileThumbs[i].texture = tex;
                 _tileThumbs[i].color = Color.white;
@@ -817,7 +943,7 @@ public class VR360VideoPlayer : MonoBehaviour
             {
                 _tileThumbs[i].texture = null;
                 _tileThumbs[i].color = new Color(0.1f, 0.1f, 0.12f, 1f);
-                if (v.id >= 0 && !_thumbnails.ContainsKey(v.id))
+                if (!_thumbnails.ContainsKey(v.id))
                 {
                     _thumbnails[v.id] = null; // demande en cours
                     AndroidGallery.RequestThumbnail(v, gameObject.name, nameof(OnThumbnailReady));
@@ -899,25 +1025,25 @@ public class VR360VideoPlayer : MonoBehaviour
         _libraryStatus = VRUI.CreateText("Status", root, 60, 110, 1480, 50, "", 30, TextAnchor.MiddleLeft,
                                          new Color(0.75f, 0.8f, 0.9f));
 
-        // Grille 3 × 2
-        const float tileW = 460, tileH = 330, gap = 50, startX = 60, startY = 180, rowGap = 30;
+        // Grille 4 × 3
+        const float tileW = 340, tileH = 220, gap = 40, startX = 60, startY = 180, rowGap = 20;
+        const float thumbW = tileW - 20, thumbH = 150;
         for (int i = 0; i < TilesPerPage; i++)
         {
             int slot = i;
-            float x = startX + (i % 3) * (tileW + gap);
-            float y = startY + (i / 3) * (tileH + rowGap);
+            float x = startX + (i % 4) * (tileW + gap);
+            float y = startY + (i / 4) * (tileH + rowGap);
 
             var tile = VRUI.CreateButton(root, x, y, tileW, tileH, "", 26, () => OnTileClicked(slot));
             tile.Label.gameObject.SetActive(false);
 
-            var thumbRt = VRUI.CreateRect("Thumb", tile.Rect, 10, 10, tileW - 20, (tileW - 20) * 9f / 16f);
+            var thumbRt = VRUI.CreateRect("Thumb", tile.Rect, 10, 10, thumbW, thumbH);
             var thumb = thumbRt.gameObject.AddComponent<RawImage>();
             thumb.raycastTarget = false;
 
-            float textY = 10 + (tileW - 20) * 9f / 16f + 6;
-            var tileName = VRUI.CreateText("Name", tile.Rect, 14, textY, tileW - 28, 40, "", 28, TextAnchor.UpperLeft, Color.white);
+            var tileName = VRUI.CreateText("Name", tile.Rect, 12, thumbH + 12, tileW - 24, 30, "", 22, TextAnchor.UpperLeft, Color.white);
             tileName.horizontalOverflow = HorizontalWrapMode.Wrap;
-            var info = VRUI.CreateText("Info", tile.Rect, 14, textY + 38, tileW - 28, 34, "", 22, TextAnchor.UpperLeft,
+            var info = VRUI.CreateText("Info", tile.Rect, 12, thumbH + 40, tileW - 24, 26, "", 18, TextAnchor.UpperLeft,
                                        new Color(0.7f, 0.75f, 0.85f));
 
             _tileButtons.Add(tile);
@@ -946,15 +1072,309 @@ public class VR360VideoPlayer : MonoBehaviour
         }));
         Track(VRUI.CreateButton(root, 780, barY, 230, barH, "Actualiser", 30, RefreshLibrary));
         Track(VRUI.CreateButton(root, 1030, barY, 230, barH, "Recentrer", 30, RecenterView));
-        var quit = Track(VRUI.CreateButton(root, 1280, barY, 260, barH, "Quitter", 30, () =>
-        {
-            if (!kioskMode) Application.Quit();
-        }));
-        quit.Normal = new Color(0.45f, 0.12f, 0.12f, 0.95f);
-        quit.Background.color = quit.Normal;
-        quit.AllowDwell = false; // évite de quitter par erreur en fixant le bouton
-        quit.Rect.gameObject.SetActive(!kioskMode);
+        var home = Track(VRUI.CreateButton(root, 1280, barY, 260, barH, "Accueil", 30, ShowHome));
+        home.Normal = new Color(0.12f, 0.35f, 0.45f, 0.95f);
+        home.Background.color = home.Normal;
     }
+
+    #endregion
+
+    #region ACCUEIL (APPLICATIONS)
+
+    private void BuildHomeUI()
+    {
+        _homeCanvas = VRUI.CreateCanvas("Home", new Vector2(1600, 1000), 0.0015f);
+        Transform root = _homeCanvas.transform;
+
+        VRUI.Fill(VRUI.CreateImage("Background", root, 0, 0, 1600, 1000, new Color(0.06f, 0.07f, 0.10f, 0.92f)).rectTransform);
+        VRUI.CreateText("Title", root, 60, 30, 1000, 80, "Applications", 60, TextAnchor.MiddleLeft, Color.white);
+        _homeStatus = VRUI.CreateText("Status", root, 60, 110, 1480, 50, "", 30, TextAnchor.MiddleLeft,
+                                      new Color(0.75f, 0.8f, 0.9f));
+
+        // Grille 6 × 3
+        const float tileW = 220, tileH = 215, gap = 32, startX = 60, startY = 180, rowGap = 20, icon = 120;
+        for (int i = 0; i < AppsPerPage; i++)
+        {
+            int slot = i;
+            float x = startX + (i % 6) * (tileW + gap);
+            float y = startY + (i / 6) * (tileH + rowGap);
+
+            var tile = VRUI.CreateButton(root, x, y, tileW, tileH, "", 26, () => OnAppClicked(slot));
+            tile.Label.gameObject.SetActive(false);
+            // Pas de clic par fixation : téléphone posé hors du casque, une application s'ouvrirait toute seule
+            tile.AllowDwell = false;
+
+            var iconRt = VRUI.CreateRect("Icon", tile.Rect, (tileW - icon) * 0.5f, 14, icon, icon);
+            var image = iconRt.gameObject.AddComponent<RawImage>();
+            image.raycastTarget = false;
+
+            var label = VRUI.CreateText("Name", tile.Rect, 8, icon + 22, tileW - 16, 66, "", 24, TextAnchor.UpperCenter, Color.white);
+
+            _appButtons.Add(tile);
+            _appIcons.Add(image);
+            _appNames.Add(label);
+        }
+
+        // Barre du bas
+        const float barY = 890, barH = 80;
+        Track(VRUI.CreateButton(root, 60, barY, 220, barH, "< Précédent", 30, () =>
+        {
+            if (_appPage > 0) { _appPage--; RenderHomePage(); }
+        }));
+        _homePageLabel = VRUI.CreateText("Page", root, 290, barY, 200, barH, "", 30, TextAnchor.MiddleCenter, Color.white);
+        Track(VRUI.CreateButton(root, 500, barY, 220, barH, "Suivant >", 30, () =>
+        {
+            if (_appPage < AppPageCount - 1) { _appPage++; RenderHomePage(); }
+        }));
+        var videos = Track(VRUI.CreateButton(root, 780, barY, 230, barH, "Mes vidéos", 30, ShowLibrary));
+        videos.Normal = new Color(0.12f, 0.45f, 0.25f, 0.95f);
+        videos.Background.color = videos.Normal;
+        Track(VRUI.CreateButton(root, 1030, barY, 210, barH, "Recentrer", 30, RecenterView));
+        _defaultHomeButton = Track(VRUI.CreateButton(root, 1260, barY, 280, barH, "Écran d'accueil", 28,
+                                                     AndroidLauncher.OpenHomeSettings));
+        _defaultHomeButton.AllowDwell = false; // ouvre les réglages Android : pas de clic involontaire
+
+        _homeCanvas.gameObject.SetActive(false);
+    }
+
+    private int AppPageCount => Mathf.Max(1, Mathf.CeilToInt(_apps.Count / (float)AppsPerPage));
+
+    private void ShowHome()
+    {
+        _state = AppState.Home;
+        HideControls();
+        ApplyFormat();
+        _libraryCanvas.gameObject.SetActive(false);
+        _appCanvas.gameObject.SetActive(false);
+        _homeCanvas.gameObject.SetActive(true);
+        PlaceInFront(_homeCanvas.transform, 2.4f, 0f);
+        _appTouching = false;
+        AppStream.Connect(); // sans effet si déjà connecté
+
+        _apps = AndroidLauncher.LoadApps();
+        _appPage = Mathf.Clamp(_appPage, 0, AppPageCount - 1);
+        RenderHomePage();
+    }
+
+    private void RenderHomePage()
+    {
+        bool isDefault = AndroidLauncher.IsDefaultHome();
+        string vr = AppStream.IsConnected ? "affichage VR actif" : "affichage VR inactif (applications ouvertes à plat)";
+        _homeStatus.text = isDefault
+            ? $"{_apps.Count} application(s), {vr} — visez une application puis appuyez sur le bouton du casque."
+            : $"{_apps.Count} application(s), {vr} — « Écran d'accueil » : pour que le bouton Home revienne ici.";
+        _defaultHomeButton.SetLabel(isDefault ? "Accueil : actif" : "Écran d'accueil");
+        _homePageLabel.text = $"Page {_appPage + 1} / {AppPageCount}";
+
+        for (int i = 0; i < AppsPerPage; i++)
+        {
+            int index = _appPage * AppsPerPage + i;
+            bool visible = index < _apps.Count;
+            _appButtons[i].Rect.gameObject.SetActive(visible);
+            if (!visible) continue;
+
+            AppEntry app = _apps[index];
+            _appNames[i].text = app.name;
+
+            if (_iconCache.TryGetValue(app.Key, out Texture2D tex) && tex != null)
+            {
+                _appIcons[i].texture = tex;
+                _appIcons[i].color = Color.white;
+            }
+            else
+            {
+                _appIcons[i].texture = null;
+                _appIcons[i].color = new Color(0.2f, 0.22f, 0.28f, 1f);
+                if (!_iconCache.ContainsKey(app.Key))
+                {
+                    _iconCache[app.Key] = null; // demande en cours
+                    AndroidLauncher.RequestIcon(app, gameObject.name, nameof(OnAppIconReady));
+                }
+            }
+        }
+    }
+
+    /// <summary>Appelé depuis Java : "paquet/activité|chemin_png".</summary>
+    public void OnAppIconReady(string message)
+    {
+        int sep = message.LastIndexOf('|');
+        if (sep <= 0) return;
+        string key = message.Substring(0, sep);
+        string path = message.Substring(sep + 1);
+        if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
+
+        try
+        {
+            var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+            if (tex.LoadImage(File.ReadAllBytes(path)))
+            {
+                _iconCache[key] = tex;
+                if (_state == AppState.Home) RenderHomePage();
+            }
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning("[Accueil] Icône illisible : " + ex.Message);
+        }
+    }
+
+    private void OnAppClicked(int slot)
+    {
+        int index = _appPage * AppsPerPage + slot;
+        if (index < 0 || index >= _apps.Count) return;
+
+        AppEntry app = _apps[index];
+        Debug.Log("[Accueil] Ouverture de " + app.Key);
+        if (AppStream.IsConnected)
+        {
+            ShowAppView(app);
+        }
+        else
+        {
+            // Service d'écran virtuel absent : l'application s'ouvre normalement (à plat)
+            AppStream.Connect();
+            if (!AndroidLauncher.Launch(app)) _homeStatus.text = "Impossible d'ouvrir " + app.name + ".";
+        }
+    }
+
+    #endregion
+
+    #region APPLICATION DANS LE CASQUE (ÉCRAN VIRTUEL)
+
+    private void BuildAppViewUI()
+    {
+        _appCanvas = VRUI.CreateCanvas("AppView", new Vector2(1600, 1090), 0.0015f);
+        Transform root = _appCanvas.transform;
+
+        VRUI.Fill(VRUI.CreateImage("Background", root, 0, 0, 1600, 1090, new Color(0.03f, 0.03f, 0.05f, 0.96f)).rectTransform);
+        _appTitle = VRUI.CreateText("Title", root, 30, 6, 900, 48, "", 30, TextAnchor.MiddleLeft, Color.white);
+        _appHint = VRUI.CreateText("Hint", root, 700, 6, 870, 48, "", 24, TextAnchor.MiddleRight, new Color(0.7f, 0.75f, 0.85f));
+
+        // Écran de l'application : paysage (16:9) ou portrait (9:16), un seul visible à la fois
+        _appScreenLandscape = CreateAppScreen(root, 0, 60, 1600, 900, out _appImageLandscape);
+        _appScreenPortrait = CreateAppScreen(root, (1600 - 506) * 0.5f, 60, 506, 900, out _appImagePortrait);
+
+        const float y = 975, h = 100, w = 245, step = 259, x0 = 30;
+        Track(VRUI.CreateButton(root, x0 + step * 0, y, w, h, "<  Retour", 32, () => AppStream.Key(4)));
+        Track(VRUI.CreateButton(root, x0 + step * 1, y, w, h, "Défiler haut", 30, () => AppStream.Swipe(-1)));
+        Track(VRUI.CreateButton(root, x0 + step * 2, y, w, h, "Défiler bas", 30, () => AppStream.Swipe(1)));
+        _orientationButton = Track(VRUI.CreateButton(root, x0 + step * 3, y, w, h, "Portrait", 30, ToggleAppOrientation));
+        Track(VRUI.CreateButton(root, x0 + step * 4, y, w, h, "Recentrer", 30, RecenterView));
+        var menu = Track(VRUI.CreateButton(root, x0 + step * 5, y, w, h, "Menu VR", 32, ShowHome));
+        menu.Normal = new Color(0.12f, 0.35f, 0.45f, 0.95f);
+        menu.Background.color = menu.Normal;
+
+        _appCanvas.gameObject.SetActive(false);
+    }
+
+    /// <summary>Zone d'affichage de l'application : image + cible du regard (sans surbrillance ni clic par fixation).</summary>
+    private GazeButton CreateAppScreen(Transform root, float x, float y, float w, float h, out RawImage image)
+    {
+        var rt = VRUI.CreateRect("Screen", root, x, y, w, h);
+        image = rt.gameObject.AddComponent<RawImage>();
+        image.raycastTarget = false;
+        image.color = Color.black;
+        image.uvRect = new Rect(0f, 1f, 1f, -1f); // l'image Android commence par la ligne du haut
+        return Track(new GazeButton { Rect = rt, AllowDwell = false });
+    }
+
+    private GazeButton ActiveAppScreen => _appPortrait ? _appScreenPortrait : _appScreenLandscape;
+    private int AppWidth => _appPortrait ? AppShortSide : AppLongSide;
+    private int AppHeight => _appPortrait ? AppLongSide : AppShortSide;
+
+    private void ShowAppView(AppEntry app)
+    {
+        _state = AppState.AppView;
+        _currentApp = app;
+        _appTouching = false;
+        HideControls();
+        ApplyFormat();
+        _homeCanvas.gameObject.SetActive(false);
+        _libraryCanvas.gameObject.SetActive(false);
+        _appCanvas.gameObject.SetActive(true);
+        PlaceInFront(_appCanvas.transform, 2.4f, 0f);
+
+        _appTitle.text = app.name;
+        _appHint.text = "Visez puis appuyez = toucher · maintenez et bougez la tête = glisser";
+        ApplyAppOrientation();
+        _appImageLandscape.color = _appImagePortrait.color = Color.black;
+        AppStream.StartApp(AppWidth, AppHeight, app.Key);
+    }
+
+    private void ApplyAppOrientation()
+    {
+        _appScreenLandscape.Rect.gameObject.SetActive(!_appPortrait);
+        _appScreenPortrait.Rect.gameObject.SetActive(_appPortrait);
+        _orientationButton.SetLabel(_appPortrait ? "Paysage" : "Portrait");
+    }
+
+    private void ToggleAppOrientation()
+    {
+        _appPortrait = !_appPortrait;
+        ApplyAppOrientation();
+        AppStream.Resize(AppWidth, AppHeight);
+    }
+
+    private void UpdateAppView()
+    {
+        if (AppStream.UpdateTexture(ref _appTexture))
+        {
+            // N'affiche l'image que si elle correspond à l'orientation demandée (évite une image étirée)
+            bool portraitFrame = _appTexture.height > _appTexture.width;
+            RawImage target = portraitFrame ? _appImagePortrait : _appImageLandscape;
+            target.texture = _appTexture;
+            target.color = Color.white;
+        }
+
+        if (!AppStream.IsConnected && _currentApp != null)
+        {
+            _appHint.text = "Affichage VR interrompu : relancez tools/start-vr-server.sh depuis le PC.";
+        }
+    }
+
+    /// <summary>
+    /// Transforme l'appui du bouton du casque en toucher sur l'écran de l'application :
+    /// appui = doigt posé à l'endroit visé, mouvement de tête = glissement, relâchement = doigt levé.
+    /// Retourne true si l'appui a été consommé.
+    /// </summary>
+    private bool HandleAppTouch(bool down, bool up)
+    {
+        GazeButton screen = ActiveAppScreen;
+        bool onScreen = _gaze.Hovered == screen;
+        Vector2 pos = _appTouchPos;
+        if (onScreen)
+        {
+            Vector2 local = _gaze.HoverLocal;
+            pos = new Vector2(local.x * AppWidth, (1f - local.y) * AppHeight);
+        }
+
+        if (!_appTouching)
+        {
+            if (!down || !onScreen) return false;
+            _appTouching = true;
+            _appTouchPos = pos;
+            AppStream.Touch(0, pos.x, pos.y);
+            return true;
+        }
+
+        if (up)
+        {
+            _appTouching = false;
+            AppStream.Touch(1, _appTouchPos.x, _appTouchPos.y);
+            return true;
+        }
+
+        if (onScreen && (pos - _appTouchPos).sqrMagnitude > 4f)
+        {
+            _appTouchPos = pos;
+            AppStream.Touch(2, pos.x, pos.y);
+        }
+        return true;
+    }
+
+    #endregion
+
+    #region INTERFACE (suite)
 
     private IEnumerator PermissionThenRefresh()
     {
@@ -964,10 +1384,10 @@ public class VR360VideoPlayer : MonoBehaviour
 
     private void BuildControlsUI()
     {
-        _controlsCanvas = VRUI.CreateCanvas("PlayerControls", new Vector2(1600, 430), 0.0013f);
+        _controlsCanvas = VRUI.CreateCanvas("PlayerControls", new Vector2(1600, 560), 0.0013f);
         Transform root = _controlsCanvas.transform;
 
-        VRUI.Fill(VRUI.CreateImage("Background", root, 0, 0, 1600, 430, new Color(0.06f, 0.07f, 0.10f, 0.88f)).rectTransform);
+        VRUI.Fill(VRUI.CreateImage("Background", root, 0, 0, 1600, 560, new Color(0.06f, 0.07f, 0.10f, 0.88f)).rectTransform);
         _videoTitle = VRUI.CreateText("Title", root, 30, 15, 1540, 55, "", 34, TextAnchor.MiddleLeft, Color.white);
 
         // Barre de progression cliquable
@@ -989,18 +1409,26 @@ public class VR360VideoPlayer : MonoBehaviour
 
         _timeLabel = VRUI.CreateText("Time", root, 30, 125, 1540, 45, "", 28, TextAnchor.MiddleCenter, Color.white);
 
-        // Boutons
-        const float y = 185, h = 105, w = 180, step = 195, x0 = 30;
-        Track(VRUI.CreateButton(root, x0 + step * 0, y, w, h, "Vidéos", 30, () => { StopVideo(); ShowLibrary(); }));
-        Track(VRUI.CreateButton(root, x0 + step * 1, y, w, h, "-10 s", 32, () => Seek(_videoPlayer.time - 10)));
-        _playPauseButton = Track(VRUI.CreateButton(root, x0 + step * 2, y, w, h, "Pause", 32, TogglePlayPause));
-        Track(VRUI.CreateButton(root, x0 + step * 3, y, w, h, "+10 s", 32, () => Seek(_videoPlayer.time + 10)));
-        Track(VRUI.CreateButton(root, x0 + step * 4, y, w, h, "Vol -", 32, () => ChangeVolume(-1)));
-        Track(VRUI.CreateButton(root, x0 + step * 5, y, w, h, "Vol +", 32, () => ChangeVolume(1)));
-        Track(VRUI.CreateButton(root, x0 + step * 6, y, w, h, "Format", 32, CycleFormat));
-        Track(VRUI.CreateButton(root, x0 + step * 7, y, w, h, "Recentrer", 28, RecenterView));
+        // Ligne 1 : transport
+        const float y1 = 185, y2 = 305, h = 105, w = 245, step = 259, x0 = 30;
+        Track(VRUI.CreateButton(root, x0 + step * 0, y1, w, h, "|<  Préc.", 32, PreviousVideo));
+        Track(VRUI.CreateButton(root, x0 + step * 1, y1, w, h, "<<  -10 s", 32, () => Seek(_videoPlayer.time - 10)));
+        _playPauseButton = Track(VRUI.CreateButton(root, x0 + step * 2, y1, w, h, "Pause", 36, TogglePlayPause));
+        _playPauseButton.Normal = new Color(0.10f, 0.35f, 0.60f, 0.95f);
+        _playPauseButton.Background.color = _playPauseButton.Normal;
+        Track(VRUI.CreateButton(root, x0 + step * 3, y1, w, h, "+10 s  >>", 32, () => Seek(_videoPlayer.time + 10)));
+        Track(VRUI.CreateButton(root, x0 + step * 4, y1, w, h, "Suiv.  >|", 32, () => PlayNeighbour(1)));
+        Track(VRUI.CreateButton(root, x0 + step * 5, y1, w, h, "Stop", 32, StopPlayback));
 
-        _infoLabel = VRUI.CreateText("Info", root, 30, 310, 1540, 100, "", 28, TextAnchor.MiddleCenter,
+        // Ligne 2 : bibliothèque, volume, options
+        Track(VRUI.CreateButton(root, x0 + step * 0, y2, w, h, "Vidéos", 32, () => { StopVideo(); ShowLibrary(); }));
+        Track(VRUI.CreateButton(root, x0 + step * 1, y2, w, h, "Vol -", 32, () => ChangeVolume(-1)));
+        Track(VRUI.CreateButton(root, x0 + step * 2, y2, w, h, "Vol +", 32, () => ChangeVolume(1)));
+        Track(VRUI.CreateButton(root, x0 + step * 3, y2, w, h, "Format", 32, CycleFormat));
+        _loopButton = Track(VRUI.CreateButton(root, x0 + step * 4, y2, w, h, "Boucle : non", 30, ToggleLoop));
+        Track(VRUI.CreateButton(root, x0 + step * 5, y2, w, h, "Recentrer", 30, RecenterView));
+
+        _infoLabel = VRUI.CreateText("Info", root, 30, 425, 1540, 115, "", 28, TextAnchor.MiddleCenter,
                                      new Color(0.75f, 0.8f, 0.9f));
 
         _controlsCanvas.gameObject.SetActive(false);
@@ -1011,7 +1439,7 @@ public class VR360VideoPlayer : MonoBehaviour
         if (!_controlsCanvas.gameObject.activeSelf)
         {
             _controlsCanvas.gameObject.SetActive(true);
-            PlaceInFront(_controlsCanvas.transform, 2.0f, -0.75f);
+            PlaceInFront(_controlsCanvas.transform, 2.0f, -0.8f);
         }
         _controlsHideAt = Time.unscaledTime + controlsAutoHide;
     }
@@ -1036,7 +1464,7 @@ public class VR360VideoPlayer : MonoBehaviour
         string volume = _volumePercent >= 0 ? $"Volume {_volumePercent} %" : "";
         string info = $"Format : {FormatNames[(int)_format]}    {volume}";
         _infoLabel.text = string.IsNullOrEmpty(_playerMessage)
-            ? info + "\nAppui long sur le bouton du casque : recentrer · X : retour aux vidéos"
+            ? info + "\nAppui hors bouton : ramène l'image devant vous · X : retour aux vidéos"
             : _playerMessage;
 
         // Masquage automatique pendant la lecture, sauf si l'utilisateur regarde les commandes

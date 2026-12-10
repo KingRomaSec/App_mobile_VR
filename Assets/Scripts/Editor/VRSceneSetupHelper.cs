@@ -45,6 +45,40 @@ public static class VRSceneSetupHelper
         EditorUtility.DisplayDialog("VR Kiosk", msg, "OK");
     }
 
+    #region Ligne de commande
+
+    private const string ApkPath = "Builds/App_mobile_VR.apk";
+
+    /// <summary>Configuration sans interface : Unity -batchmode -buildTarget Android -executeMethod VRSceneSetupHelper.BatchSetup</summary>
+    public static void BatchSetup()
+    {
+        ConfigurePlayerSettings();
+        bool xrOk = ConfigureCardboardLoader();
+        bool sceneOk = SetupVRScene();
+        AssetDatabase.SaveAssets();
+        Debug.Log($"[VR Kiosk] BatchSetup : cardboard={xrOk} scene={sceneOk}");
+        if (Application.isBatchMode) EditorApplication.Exit(xrOk && sceneOk ? 0 : 1);
+    }
+
+    /// <summary>Compilation de l'APK : Unity -batchmode -buildTarget Android -executeMethod VRSceneSetupHelper.BatchBuild</summary>
+    public static void BatchBuild()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(ApkPath));
+        var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions
+        {
+            scenes = new[] { ScenePath },
+            locationPathName = ApkPath,
+            target = BuildTarget.Android,
+            options = BuildOptions.None,
+        });
+        var summary = report.summary;
+        Debug.Log($"[VR Kiosk] BatchBuild : {summary.result}, {summary.totalErrors} erreur(s), {summary.outputPath}");
+        if (Application.isBatchMode)
+            EditorApplication.Exit(summary.result == UnityEditor.Build.Reporting.BuildResult.Succeeded ? 0 : 1);
+    }
+
+    #endregion
+
     #region Player Settings
 
     /// <returns>true si l'Active Input Handling a été modifié (redémarrage requis)</returns>

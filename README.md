@@ -5,7 +5,7 @@ téléphone, lecture en 360°, 180° ou écran plat, en 2D ou 3D, et commandes a
 
 ## Prérequis
 
-- **Unity 6** (`6000.0.58f2` ou plus récent) avec le module **Android Build Support** (SDK/NDK + OpenJDK).
+- **Unity 6** (projet en `6000.6.8f1`) avec le module **Android Build Support** (SDK/NDK + OpenJDK).
 - Un téléphone Android 8.0+ (API 26), ARM64.
 
 ## Installation (première ouverture)
@@ -22,27 +22,71 @@ téléphone, lecture en 360°, 180° ou écran plat, en 2D ou 3D, et commandes a
 
 Mise à jour du projet : fermer Unity puis `git pull`.
 
+### Compilation et installation en ligne de commande (sans ouvrir Unity)
+
+```sh
+UNITY=~/Unity/Hub/Editor/6000.6.8f1/Editor/Unity
+# 1. Configuration du projet + scène (à refaire seulement après un clone)
+$UNITY -batchmode -nographics -projectPath "$PWD" -buildTarget Android -executeMethod VRSceneSetupHelper.BatchSetup -logFile Logs/setup.log
+# 2. Compilation de Builds/App_mobile_VR.apk
+$UNITY -batchmode -nographics -projectPath "$PWD" -buildTarget Android -executeMethod VRSceneSetupHelper.BatchBuild -logFile Logs/build.log
+# 3. Installation sur le téléphone branché en USB (débogage USB activé)
+adb install -r Builds/App_mobile_VR.apk
+```
+
 ## Utilisation
 
-### Bibliothèque (au lancement)
+### Accueil : applications du téléphone (au lancement)
+- L'application peut servir d'**écran d'accueil du téléphone** : bouton `Écran d'accueil` → choisir
+  « App_mobile_VR » dans le réglage Android qui s'ouvre. Le bouton **Home** revient alors toujours à ce menu VR.
+  Pour revenir à l'accueil d'origine : même réglage (Paramètres > Applications > Applications par défaut > Écran d'accueil).
+- Toutes les applications installées s'affichent avec leur icône, 18 par page.
+- **Viser** une application puis **appuyer sur le bouton du casque** pour l'ouvrir (pas de clic par fixation ici,
+  pour éviter les ouvertures involontaires).
+- Si le **service d'écran virtuel** tourne (voir ci-dessous), l'application s'ouvre **dans le casque**, sur un écran
+  flottant. Sinon elle s'ouvre normalement (à plat, plein écran) ; **Retour** / **Home** ramènent au menu VR.
+- `Mes vidéos` ouvre la bibliothèque vidéo ci-dessous.
+
+### Applications dans le casque (écran virtuel)
+Android n'autorise pas une application ordinaire à afficher les autres applications. Un petit service, lancé
+depuis le PC avec les droits ADB, crée un écran virtuel et le transmet à l'application VR :
+
+```sh
+./tools/start-vr-server.sh     # téléphone branché en USB, débogage USB activé
+```
+
+- **À relancer après chaque redémarrage du téléphone** (le service ne survit pas à un redémarrage).
+- L'accueil indique « affichage VR actif » quand le service est joint.
+- **Viser + appui** = toucher l'endroit visé ; **maintenir l'appui et bouger la tête** = glisser / faire défiler.
+- Boutons : `Retour` (touche Retour de l'application), `Défiler haut` / `Défiler bas`, `Portrait` / `Paysage`,
+  `Recentrer`, `Menu VR`.
+- L'application est **relancée** à son ouverture dans le casque et **fermée** quand l'application VR se ferme.
+- Limites : les applications protégées (vidéo avec DRM, banque) affichent un écran noir ; image 1280 × 720.
+- Sécurité : le service n'écoute que sur le téléphone (127.0.0.1) et exige un jeton aléatoire que seule
+  l'application VR peut lire. Pour l'arrêter : `adb shell pkill -f "[c]om.vrkiosk.server.Main"` ou redémarrer le téléphone.
+
+### Bibliothèque vidéo
 - Au 1er lancement, Android demande l'**accès aux vidéos** : acceptez (sinon bouton « Autoriser l'accès aux vidéos »).
-- Les vidéos de la **galerie du téléphone** s'affichent avec miniature, durée et taille, 6 par page.
+- **Toutes les vidéos du téléphone** s'affichent (galerie + fichiers vidéo du stockage non indexés),
+  avec miniature, durée et taille, 12 par page. C'est l'utilisateur qui choisit la vidéo à lire.
 - **Viser** une vidéo avec le point blanc au centre de la vue, puis **appuyer sur le bouton du casque**
   (ou **fixer 2 secondes** : l'anneau bleu se remplit) pour la lancer.
-- Boutons : `< Précédent` / `Suivant >`, `Actualiser`, `Recentrer`, `Quitter`.
+- Boutons : `< Précédent` / `Suivant >`, `Actualiser`, `Recentrer`, `Accueil`.
 
 ### Lecteur
 | Action | Effet |
 |---|---|
-| Appui sur le bouton du casque (sans viser de bouton) | Affiche / masque les commandes |
+| Appui sur le bouton du casque (sans viser de bouton) | Ramène l'image et les commandes devant le regard, où que l'on soit tourné |
 | Viser un bouton + appui (ou le fixer 2 s) | Active le bouton |
 | Appui long (> 1,2 s) | Recentre la vue |
 | Bouton Play/Pause d'écouteurs (USB-C, jack, Bluetooth) | Lecture / Pause |
-| **✕** du widget Cardboard ou touche **Retour** | Retour à la bibliothèque (depuis la bibliothèque : quitter) |
+| **✕** du widget Cardboard ou touche **Retour** | Lecteur → bibliothèque → accueil |
 | **⚙** du widget Cardboard | Scanner le QR code du casque |
 
-Commandes : `Vidéos`, `-10 s`, `Lecture/Pause`, `+10 s`, `Vol -`, `Vol +`, `Format`, `Recentrer`,
-et barre de progression (viser l'endroit voulu + appui).
+Commandes : `Préc.`, `-10 s`, `Lecture/Pause`, `+10 s`, `Suiv.`, `Stop`, puis `Vidéos`, `Vol -`, `Vol +`,
+`Format`, `Boucle`, `Recentrer`, et barre de progression (viser l'endroit voulu + appui).
+À la fin d'une vidéo, la suivante démarre automatiquement (ou la même si `Boucle : oui`).
+`Préc.` revient au début de la vidéo si elle est entamée, sinon passe à la vidéo précédente.
 
 ### Formats vidéo (bouton « Format », mémorisé pour chaque vidéo)
 360° 2D · 360° 3D côte à côte · 360° 3D haut/bas · 180° 3D côte à côte · Écran 2D · Écran 3D côte à côte.
@@ -65,10 +109,13 @@ via ✕ / Retour et masquer « Quitter ». Pour désépingler : glisser vers le 
 
 - `Assets/Scripts/VR360VideoPlayer.cs` : application (bibliothèque, lecteur, commandes, formats, Cardboard).
 - `Assets/Scripts/VRGazeUI.cs` : interface VR au regard (boutons, viseur, clic par fixation).
+- `Assets/Scripts/AndroidLauncher.cs` + `Assets/Plugins/Android/LauncherBridge.java` : applications installées, icônes, lancement, bouton Home.
+- `Assets/Scripts/AppStream.cs` + `Assets/Plugins/Android/AppStreamBridge.java` : réception de l'écran virtuel, envoi des touchers.
+- `VRServer/` + `tools/start-vr-server.sh` : service d'écran virtuel (droits ADB).
 - `Assets/Scripts/AndroidGallery.cs` + `Assets/Plugins/Android/GalleryBridge.java` : galerie, miniatures, volume.
 - `Assets/Plugins/Android/HeadsetButtonBridge.java` : bouton Play/Pause des écouteurs.
 - `Assets/Shaders/Stereo360SBS.shader` : shader vidéo multi-format (360°/180°/écran, mono/côte à côte/haut-bas).
 - `Assets/Scripts/Editor/VRSceneSetupHelper.cs` : configuration en 1 clic (menu `VR Kiosk`).
 - `Assets/Scripts/Editor/CardboardGradleDependencies.cs` : bibliothèques Java requises par Cardboard.
-- `Assets/Scripts/Editor/AndroidManifestPermissions.cs` : permissions de lecture vidéo.
+- `Assets/Scripts/Editor/AndroidManifestPermissions.cs` : permissions de lecture vidéo, déclaration écran d'accueil.
 - `Packages/com.google.xr.cardboard/` : Google Cardboard XR Plugin 1.36.0 (embarqué).

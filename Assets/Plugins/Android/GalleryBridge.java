@@ -8,8 +8,10 @@ import android.content.Intent;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.media.AudioManager;
+import android.media.ThumbnailUtils;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
 import android.provider.MediaStore;
 import android.provider.Settings;
 import android.util.Size;
@@ -21,6 +23,9 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -64,6 +69,20 @@ public final class GalleryBridge {
             android.util.Log.w("VRKiosk", "queryVideos: " + e);
         }
 
+        // Fichiers vidéo présents sur le stockage mais absents de la galerie (non indexés)
+        try {
+            Set<String> known = new HashSet<>();
+            for (int i = 0; i < items.length(); i++) {
+                known.add(items.getJSONObject(i).getString("path"));
+            }
+            File root = Environment.getExternalStorageDirectory();
+            if (root != null) {
+                scanFolder(root, 0, known, items);
+            }
+        } catch (Exception e) {
+            android.util.Log.w("VRKiosk", "scan: " + e);
+        }
+
         try {
             JSONObject root = new JSONObject();
             root.put("items", items);
@@ -73,11 +92,48 @@ public final class GalleryBridge {
         }
     }
 
+    private static final String[] VIDEO_EXTENSIONS =
+            {".mp4", ".m4v", ".mkv", ".webm", ".mov", ".3gp", ".avi", ".ts", ".mpg", ".mpeg", ".flv", ".wmv"};
+
+    private static boolean isVideoFile(String name) {
+        String lower = name.toLowerCase(Locale.ROOT);
+        for (String ext : VIDEO_EXTENSIONS) {
+            if (lower.endsWith(ext)) return true;
+        }
+        return false;
+    }
+
+    /** Parcourt récursivement un dossier et ajoute les vidéos inconnues de la galerie (id = -1). */
+    private static void scanFolder(File dir, int depth, Set<String> known, JSONArray items) throws Exception {
+        if (depth > 8 || items.length() > 5000) return;
+        File[] children = dir.listFiles();
+        if (children == null) return;
+        for (File f : children) {
+            String name = f.getName();
+            if (name.startsWith(".")) continue; // dossiers cachés, corbeille, fichiers en cours d'écriture
+            if (f.isDirectory()) {
+                if (depth == 1 && "Android".equals(dir.getName()) && ("data".equals(name) || "obb".equals(name))) continue;
+                scanFolder(f, depth + 1, known, items);
+            } else if (isVideoFile(name) && f.length() > 0 && known.add(f.getAbsolutePath())) {
+                JSONObject item = new JSONObject();
+                item.put("id", -1);
+                item.put("name", name);
+                item.put("path", f.getAbsolutePath());
+                item.put("duration", 0);
+                item.put("width", 0);
+                item.put("height", 0);
+                item.put("size", f.length());
+                items.put(item);
+            }
+        }
+    }
+
     /**
      * Génère (en arrière-plan) la miniature d'une vidéo dans outPath (JPEG)
      * puis appelle UnitySendMessage(go, method, "id|chemin") ("id|" en cas d'échec).
      */
-    public static void requestThumbnail(final Context context, final long id, final String outPath,
+    public static void requestThumbnail(final Context context, final long id, final String videoPath,
+                                        final String outPath,
                                         final String gameObject, final String method) {
         THUMB_EXECUTOR.execute(new Runnable() {
             @Override
@@ -91,7 +147,12 @@ public final class GalleryBridge {
                     } else {
                         ContentResolver resolver = context.getContentResolver();
                         Bitmap bitmap;
-                        if (Build.VERSION.SDK_INT >= 29) {
+                        if (id < 0) {
+                            // Fichier hors galerie : miniature extraite directement du fichier
+                            bitmap = Build.VERSION.SDK_INT >= 29
+                                    ? ThumbnailUtils.createVideoThumbnail(new File(videoPath), new Size(384, 216), null)
+                                    : ThumbnailUtils.createVideoThumbnail(videoPath, MediaStore.Video.Thumbnails.MINI_KIND);
+                        } else if (Build.VERSION.SDK_INT >= 29) {
                             Uri uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id);
                             bitmap = resolver.loadThumbnail(uri, new Size(384, 216), null);
                         } else {

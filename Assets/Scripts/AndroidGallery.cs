@@ -9,7 +9,7 @@ using UnityEngine;
 [Serializable]
 public class VideoEntry
 {
-    public long id = -1;        // identifiant MediaStore (-1 = fichier local hors galerie)
+    public long id = -1;        // identifiant MediaStore (négatif = fichier hors galerie)
     public string name;
     public string path;
     public long duration;       // millisecondes (0 = inconnu)
@@ -30,7 +30,7 @@ internal class VideoEntryList
 /// </summary>
 public static class AndroidGallery
 {
-    private static readonly string[] Extensions = { ".mp4", ".m4v", ".mkv", ".webm", ".mov", ".3gp" };
+    private static readonly string[] Extensions = { ".mp4", ".m4v", ".mkv", ".webm", ".mov", ".3gp", ".avi", ".ts", ".mpg", ".mpeg" };
 
     public static int SdkInt
     {
@@ -101,8 +101,22 @@ public static class AndroidGallery
         // Vidéos copiées dans le dossier de l'application (aucune permission requise)
         AddFolder(list, seen, Application.persistentDataPath);
 
+        // Identifiant unique (négatif) pour les fichiers hors galerie : sert de clé aux miniatures
+        foreach (var entry in list)
+        {
+            if (entry.id >= 0) continue;
+            if (!LocalIds.TryGetValue(entry.path, out long localId))
+            {
+                localId = -2 - LocalIds.Count;
+                LocalIds[entry.path] = localId;
+            }
+            entry.id = localId;
+        }
+
         return list;
     }
+
+    private static readonly Dictionary<string, long> LocalIds = new Dictionary<string, long>();
 
     private static void AddFolder(List<VideoEntry> list, HashSet<string> seen, string folder)
     {
@@ -134,14 +148,14 @@ public static class AndroidGallery
     public static void RequestThumbnail(VideoEntry entry, string gameObjectName, string method)
     {
 #if UNITY_ANDROID && !UNITY_EDITOR
-        if (entry.id < 0) return;
         try
         {
-            string outPath = Path.Combine(Application.temporaryCachePath, "thumbs", entry.id + ".jpg");
+            string file = entry.id >= 0 ? entry.id.ToString() : "f" + Hash128.Compute(entry.path);
+            string outPath = Path.Combine(Application.temporaryCachePath, "thumbs", file + ".jpg");
             using (var bridge = new AndroidJavaClass("com.vrkiosk.GalleryBridge"))
             using (var activity = GetActivity())
             {
-                bridge.CallStatic("requestThumbnail", activity, entry.id, outPath, gameObjectName, method);
+                bridge.CallStatic("requestThumbnail", activity, entry.id, entry.path, outPath, gameObjectName, method);
             }
         }
         catch (Exception ex)
