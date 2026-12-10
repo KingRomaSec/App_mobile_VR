@@ -132,6 +132,7 @@ public class VR360VideoPlayer : MonoBehaviour
     private bool _appTouching;
     private Vector2 _appTouchPos;
     private AppEntry _currentApp;
+    private bool _appStreamLost;
     private const int AppLongSide = 1280, AppShortSide = 720;
 
     // Interface : bibliothèque
@@ -185,8 +186,8 @@ public class VR360VideoPlayer : MonoBehaviour
         if (!kioskMode) AndroidGallery.StopLockTask();
 
         AndroidLauncher.ConsumeHomeIntent();
-        AppStream.Connect();
         ShowHome();
+        StartCoroutine(KeepVirtualDisplayAlive());
         StartCoroutine(PlacePanelsNextFrame());
     }
 
@@ -1088,8 +1089,22 @@ public class VR360VideoPlayer : MonoBehaviour
 
         VRUI.Fill(VRUI.CreateImage("Background", root, 0, 0, 1600, 1000, new Color(0.06f, 0.07f, 0.10f, 0.92f)).rectTransform);
         VRUI.CreateText("Title", root, 60, 30, 1000, 80, "Applications", 60, TextAnchor.MiddleLeft, Color.white);
-        _homeStatus = VRUI.CreateText("Status", root, 60, 110, 1480, 50, "", 30, TextAnchor.MiddleLeft,
+        _homeStatus = VRUI.CreateText("Status", root, 60, 110, 1340, 50, "", 30, TextAnchor.MiddleLeft,
                                       new Color(0.75f, 0.8f, 0.9f));
+
+        // Logo RedAnt DEFENSE (Assets/Resources/redant_logo.png) sur une carte blanche, en haut à droite
+        var logo = Resources.Load<Texture2D>("redant_logo");
+        if (logo != null)
+        {
+            const float cardW = 124, cardH = 144, pad = 10;
+            var card = VRUI.CreateImage("LogoCard", root, 1600 - 60 - cardW, 18, cardW, cardH, Color.white);
+            float scale = Mathf.Min((cardW - 2 * pad) / logo.width, (cardH - 2 * pad) / logo.height);
+            float w = logo.width * scale, h = logo.height * scale;
+            var logoRt = VRUI.CreateRect("Logo", card.rectTransform, (cardW - w) * 0.5f, (cardH - h) * 0.5f, w, h);
+            var logoImage = logoRt.gameObject.AddComponent<RawImage>();
+            logoImage.texture = logo;
+            logoImage.raycastTarget = false;
+        }
 
         // Grille 6 × 3
         const float tileW = 220, tileH = 215, gap = 32, startX = 60, startY = 180, rowGap = 20, icon = 120;
@@ -1149,7 +1164,6 @@ public class VR360VideoPlayer : MonoBehaviour
         _homeCanvas.gameObject.SetActive(true);
         PlaceInFront(_homeCanvas.transform, 2.4f, 0f);
         _appTouching = false;
-        AppStream.Connect(); // sans effet si déjà connecté
 
         _apps = AndroidLauncher.LoadApps();
         _appPage = Mathf.Clamp(_appPage, 0, AppPageCount - 1);
@@ -1159,7 +1173,7 @@ public class VR360VideoPlayer : MonoBehaviour
     private void RenderHomePage()
     {
         bool isDefault = AndroidLauncher.IsDefaultHome();
-        string vr = AppStream.IsConnected ? "affichage VR actif" : "affichage VR inactif (applications ouvertes à plat)";
+        string vr = VirtualDisplayStatusText();
         _homeStatus.text = isDefault
             ? $"{_apps.Count} application(s), {vr} — visez une application puis appuyez sur le bouton du casque."
             : $"{_apps.Count} application(s), {vr} — « Écran d'accueil » : pour que le bouton Home revienne ici.";
@@ -1229,11 +1243,65 @@ public class VR360VideoPlayer : MonoBehaviour
         {
             ShowAppView(app);
         }
+        else if (_virtualDisplayUnavailable)
+        {
+            // ADB par réseau désactivé : l'application s'ouvre normalement (à plat)
+            if (!AndroidLauncher.Launch(app)) _homeStatus.text = "Impossible d'ouvrir " + app.name + ".";
+        }
         else
         {
-            // Service d'écran virtuel absent : l'application s'ouvre normalement (à plat)
-            AppStream.Connect();
-            if (!AndroidLauncher.Launch(app)) _homeStatus.text = "Impossible d'ouvrir " + app.name + ".";
+            _homeStatus.text = "Affichage VR en cours de démarrage : réessayez dans quelques secondes.";
+        }
+    }
+
+    private bool _virtualDisplayUnavailable;
+    private string _virtualDisplayStatus = "";
+
+    private string VirtualDisplayStatusText()
+    {
+        if (AppStream.IsConnected) return "affichage VR actif";
+        switch (AppStream.ServerStatus)
+        {
+            case "waiting-auth": return "ACCEPTEZ « Autoriser le débogage » sur l'écran du téléphone (toujours autoriser)";
+            case "refused": return "affichage VR inactif (lancez tools/start-vr-server.sh depuis le PC)";
+            case "error": return "affichage VR indisponible";
+            default: return "affichage VR en cours de démarrage";
+        }
+    }
+
+    /// <summary>
+    /// Maintient la liaison avec le service d'écran virtuel : reconnexion, et redémarrage du service
+    /// via le démon ADB du téléphone quand il a été tué (débranchement USB, redémarrage d'ADB).
+    /// </summary>
+    private IEnumerator KeepVirtualDisplayAlive()
+    {
+        float nextStart = 0f;
+        var wait = new WaitForSecondsRealtime(2f);
+        while (true)
+        {
+            if (!AppStream.IsConnected)
+            {
+                AppStream.Connect();
+                yield return wait;
+
+                if (!AppStream.IsConnected && !AppStream.ServerRunning && Time.unscaledTime >= nextStart)
+                {
+                    AppStream.StartServer();
+                    nextStart = Time.unscaledTime + 6f;
+                }
+            }
+            else
+            {
+                yield return wait;
+            }
+
+            string status = (AppStream.IsConnected ? "ok:" : "ko:") + AppStream.ServerStatus;
+            _virtualDisplayUnavailable = !AppStream.IsConnected && AppStream.ServerStatus == "refused";
+            if (status != _virtualDisplayStatus)
+            {
+                _virtualDisplayStatus = status;
+                if (_state == AppState.Home) RenderHomePage();
+            }
         }
     }
 
@@ -1286,6 +1354,7 @@ public class VR360VideoPlayer : MonoBehaviour
     {
         _state = AppState.AppView;
         _currentApp = app;
+        _appStreamLost = false;
         _appTouching = false;
         HideControls();
         ApplyFormat();
@@ -1326,9 +1395,18 @@ public class VR360VideoPlayer : MonoBehaviour
             target.color = Color.white;
         }
 
-        if (!AppStream.IsConnected && _currentApp != null)
+        // Liaison perdue (débranchement USB...) : le service est relancé automatiquement, puis l'application rouverte
+        bool connected = AppStream.IsConnected;
+        if (!connected && !_appStreamLost)
         {
-            _appHint.text = "Affichage VR interrompu : relancez tools/start-vr-server.sh depuis le PC.";
+            _appStreamLost = true;
+            _appHint.text = "Affichage VR interrompu, reconnexion en cours...";
+        }
+        else if (connected && _appStreamLost && _currentApp != null)
+        {
+            _appStreamLost = false;
+            _appHint.text = "Visez puis appuyez = toucher · maintenez et bougez la tête = glisser";
+            AppStream.StartApp(AppWidth, AppHeight, _currentApp.Key);
         }
     }
 

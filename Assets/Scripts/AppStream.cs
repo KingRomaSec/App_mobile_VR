@@ -45,6 +45,66 @@ public static class AppStream
         }
     }
 
+    /// <summary>Démarre le service d'écran virtuel via le démon ADB du téléphone (sans PC).</summary>
+    public static void StartServer()
+    {
+#if UNITY_ANDROID && !UNITY_EDITOR
+        try
+        {
+            using (var starter = new AndroidJavaClass("com.vrkiosk.AdbStarter"))
+            using (var unityPlayer = new AndroidJavaClass("com.unity3d.player.UnityPlayer"))
+            using (var activity = unityPlayer.GetStatic<AndroidJavaObject>("currentActivity"))
+            {
+                starter.CallStatic("start", activity);
+            }
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning("[Écran virtuel] démarrage : " + ex.Message);
+        }
+#endif
+    }
+
+    /// <summary>true tant que la connexion ADB locale qui porte le service est ouverte (ou en cours).</summary>
+    public static bool ServerRunning
+    {
+        get
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            try
+            {
+                using (var starter = new AndroidJavaClass("com.vrkiosk.AdbStarter"))
+                {
+                    return starter.CallStatic<bool>("isRunning");
+                }
+            }
+            catch (Exception) { return false; }
+#else
+            return false;
+#endif
+        }
+    }
+
+    /// <summary>"", "connecting", "waiting-auth", "refused", "started" ou "error".</summary>
+    public static string ServerStatus
+    {
+        get
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            try
+            {
+                using (var starter = new AndroidJavaClass("com.vrkiosk.AdbStarter"))
+                {
+                    return starter.CallStatic<string>("status");
+                }
+            }
+            catch (Exception) { return "error"; }
+#else
+            return "";
+#endif
+        }
+    }
+
     public static void StartApp(int width, int height, string component)
     {
         _lastFrame = -1;

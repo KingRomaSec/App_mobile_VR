@@ -48,22 +48,29 @@ adb install -r Builds/App_mobile_VR.apk
 - `Mes vidéos` ouvre la bibliothèque vidéo ci-dessous.
 
 ### Applications dans le casque (écran virtuel)
-Android n'autorise pas une application ordinaire à afficher les autres applications. Un petit service, lancé
-depuis le PC avec les droits ADB, crée un écran virtuel et le transmet à l'application VR :
+Android n'autorise pas une application ordinaire à afficher les autres applications. Un petit service
+(`VRServer/`, embarqué dans l'APK) tourne avec les droits ADB, crée un écran virtuel et le transmet à l'application VR.
+L'application le **démarre elle-même** en se connectant au démon ADB du téléphone (ADB par réseau, port 5555).
+
+Mise en route (une fois, puis **après chaque redémarrage du téléphone**), téléphone branché en USB :
 
 ```sh
-./tools/start-vr-server.sh     # téléphone branché en USB, débogage USB activé
+./tools/start-vr-server.sh     # = adb tcpip 5555
 ```
 
-- **À relancer après chaque redémarrage du téléphone** (le service ne survit pas à un redémarrage).
-- L'accueil indique « affichage VR actif » quand le service est joint.
+- Au premier lancement de l'application, Android affiche **« Autoriser le débogage ? »** : cocher
+  « Toujours autoriser » puis accepter (c'est l'application VR qui demande l'accès).
+- L'accueil indique « affichage VR actif » quand le service est joint. Si le service est tué (sur ce type de
+  téléphone, chaque branchement / débranchement USB redémarre ADB), l'application le relance en quelques secondes.
 - **Viser + appui** = toucher l'endroit visé ; **maintenir l'appui et bouger la tête** = glisser / faire défiler.
 - Boutons : `Retour` (touche Retour de l'application), `Défiler haut` / `Défiler bas`, `Portrait` / `Paysage`,
   `Recentrer`, `Menu VR`.
 - L'application est **relancée** à son ouverture dans le casque et **fermée** quand l'application VR se ferme.
 - Limites : les applications protégées (vidéo avec DRM, banque) affichent un écran noir ; image 1280 × 720.
-- Sécurité : le service n'écoute que sur le téléphone (127.0.0.1) et exige un jeton aléatoire que seule
-  l'application VR peut lire. Pour l'arrêter : `adb shell pkill -f "[c]om.vrkiosk.server.Main"` ou redémarrer le téléphone.
+- Sécurité : ADB par réseau ouvre le port 5555 sur le Wi-Fi du téléphone ; une machine inconnue qui s'y connecte
+  déclenche la fenêtre « Autoriser le débogage ? » (à refuser). Pour le fermer : `adb usb` ou redémarrer le téléphone.
+  Le service lui-même n'écoute que sur 127.0.0.1 et exige un jeton aléatoire que seule l'application VR peut lire.
+- Après une modification de `VRServer/` : `./tools/start-vr-server.sh build` puis recompiler l'APK.
 
 ### Bibliothèque vidéo
 - Au 1er lancement, Android demande l'**accès aux vidéos** : acceptez (sinon bouton « Autoriser l'accès aux vidéos »).
@@ -111,7 +118,8 @@ via ✕ / Retour et masquer « Quitter ». Pour désépingler : glisser vers le 
 - `Assets/Scripts/VRGazeUI.cs` : interface VR au regard (boutons, viseur, clic par fixation).
 - `Assets/Scripts/AndroidLauncher.cs` + `Assets/Plugins/Android/LauncherBridge.java` : applications installées, icônes, lancement, bouton Home.
 - `Assets/Scripts/AppStream.cs` + `Assets/Plugins/Android/AppStreamBridge.java` : réception de l'écran virtuel, envoi des touchers.
-- `VRServer/` + `tools/start-vr-server.sh` : service d'écran virtuel (droits ADB).
+- `VRServer/` + `tools/start-vr-server.sh` : service d'écran virtuel (droits ADB), compilé dans `Assets/StreamingAssets/vrserver.bin`.
+- `Assets/Plugins/Android/AdbStarter.java` : client ADB minimal, démarre le service depuis l'application.
 - `Assets/Scripts/AndroidGallery.cs` + `Assets/Plugins/Android/GalleryBridge.java` : galerie, miniatures, volume.
 - `Assets/Plugins/Android/HeadsetButtonBridge.java` : bouton Play/Pause des écouteurs.
 - `Assets/Shaders/Stereo360SBS.shader` : shader vidéo multi-format (360°/180°/écran, mono/côte à côte/haut-bas).
