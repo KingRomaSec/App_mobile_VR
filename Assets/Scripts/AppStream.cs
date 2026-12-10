@@ -1,0 +1,122 @@
+using System;
+using System.IO;
+using Unity.Collections;
+using UnityEngine;
+
+/// <summary>
+/// Affichage des autres applications dans le casque : image de l'écran virtuel Android
+/// (service VRServer lancé par ADB, voir tools/start-vr-server.sh) et envoi des touchers.
+/// </summary>
+public static class AppStream
+{
+    public const int Dpi = 240;
+
+#if UNITY_ANDROID && !UNITY_EDITOR
+    private static AndroidJavaClass _bridge;
+    private static AndroidJavaClass Bridge => _bridge ?? (_bridge = new AndroidJavaClass("com.vrkiosk.AppStreamBridge"));
+#endif
+    private static long _lastFrame = -1;
+
+    /// <summary>Tente (en arrière-plan) de joindre le service d'écran virtuel.</summary>
+    public static void Connect()
+    {
+#if UNITY_ANDROID && !UNITY_EDITOR
+        try
+        {
+            Bridge.CallStatic("connect", Path.Combine(Application.persistentDataPath, "vrserver.token"));
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning("[Écran virtuel] " + ex.Message);
+        }
+#endif
+    }
+
+    public static bool IsConnected
+    {
+        get
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            try { return Bridge.CallStatic<bool>("isConnected"); }
+            catch (Exception) { return false; }
+#else
+            return false;
+#endif
+        }
+    }
+
+    public static void StartApp(int width, int height, string component)
+    {
+        _lastFrame = -1;
+        Call("startApp", width, height, Dpi, component);
+    }
+
+    public static void Resize(int width, int height) => Call("resize", width, height, Dpi);
+
+    /// <summary>action : 0 = appui, 1 = relâche, 2 = déplace. Coordonnées en pixels de l'écran virtuel.</summary>
+    public static void Touch(int action, float x, float y) => Call("touch", action, x, y);
+
+    public static void Key(int androidKeyCode) => Call("key", androidKeyCode);
+
+    public static void Swipe(int direction) => Call("swipe", direction);
+
+    private static void Call(string method, params object[] args)
+    {
+#if UNITY_ANDROID && !UNITY_EDITOR
+        try
+        {
+            Bridge.CallStatic(method, args);
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning("[Écran virtuel] " + method + " : " + ex.Message);
+        }
+#endif
+    }
+
+    /// <summary>
+    /// Copie la dernière image reçue dans la texture (recréée si la taille change).
+    /// Retourne true si la texture a été mise à jour.
+    /// </summary>
+    public static bool UpdateTexture(ref Texture2D texture)
+    {
+#if UNITY_ANDROID && !UNITY_EDITOR
+        try
+        {
+            long counter = Bridge.CallStatic<long>("frameCounter");
+            if (counter == _lastFrame) return false;
+
+            using (var buffer = Bridge.CallStatic<AndroidJavaObject>("acquireFrame"))
+            {
+                if (buffer == null) return false;
+                int w = Bridge.CallStatic<int>("frameWidth");
+                int h = Bridge.CallStatic<int>("frameHeight");
+                if (w <= 0 || h <= 0) return false;
+
+                if (texture == null || texture.width != w || texture.height != h)
+                {
+                    if (texture != null) UnityEngine.Object.Destroy(texture);
+                    texture = new Texture2D(w, h, TextureFormat.RGBA32, false)
+                    {
+                        name = "AppScreen",
+                        wrapMode = TextureWrapMode.Clamp,
+                        filterMode = FilterMode.Bilinear,
+                    };
+                }
+
+                NativeArray<byte> pixels = AndroidJNI.GetDirectByteBuffer(buffer.GetRawObject());
+                if (pixels.Length < w * h * 4) return false;
+                texture.LoadRawTextureData(pixels);
+                texture.Apply(false);
+                _lastFrame = counter;
+                return true;
+            }
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning("[Écran virtuel] image : " + ex.Message);
+        }
+#endif
+        return false;
+    }
+}
