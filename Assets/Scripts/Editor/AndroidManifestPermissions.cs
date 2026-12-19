@@ -30,6 +30,8 @@ public class AndroidManifestPermissions : IPostGenerateGradleAndroidProject
 
         AddPermission(doc, manifest, "android.permission.READ_MEDIA_VIDEO", null);
         AddPermission(doc, manifest, "android.permission.READ_EXTERNAL_STORAGE", "32");
+        // Accordée par ADB (tools/start-vr-server.sh) : permet de rouvrir ADB par réseau après un redémarrage
+        AddPermission(doc, manifest, "android.permission.WRITE_SECURE_SETTINGS", null);
 
         AddLauncherQuery(doc, manifest);
         AddHomeIntentFilter(doc, manifest);

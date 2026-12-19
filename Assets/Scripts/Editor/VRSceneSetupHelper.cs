@@ -115,8 +115,35 @@ public static class VRSceneSetupHelper
             Debug.LogWarning("[VR Kiosk] PlayerSettings introuvable : réglez 'Active Input Handling' sur 'Both' manuellement.");
         }
 
+        ConfigureIcons();
+
         AssetDatabase.SaveAssets();
         return changed;
+    }
+
+    /// <summary>Icône de l'application : logo RedAnt DEFENSE (Assets/Branding).</summary>
+    private static void ConfigureIcons()
+    {
+        AssetDatabase.Refresh();
+        var icon = AssetDatabase.LoadAssetAtPath<Texture2D>("Assets/Branding/icon.png");
+        if (icon == null)
+        {
+            Debug.LogWarning("[VR Kiosk] Assets/Branding/icon.png introuvable : icône par défaut conservée.");
+            return;
+        }
+        PlayerSettings.SetIcons(NamedBuildTarget.Unknown, new[] { icon }, IconKind.Any);
+
+#if UNITY_ANDROID
+        var foreground = AssetDatabase.LoadAssetAtPath<Texture2D>("Assets/Branding/icon_adaptive_foreground.png");
+        var background = AssetDatabase.LoadAssetAtPath<Texture2D>("Assets/Branding/icon_adaptive_background.png");
+        if (foreground != null && background != null)
+        {
+            var kind = UnityEditor.Android.AndroidPlatformIconKind.Adaptive;
+            PlatformIcon[] icons = PlayerSettings.GetPlatformIcons(NamedBuildTarget.Android, kind);
+            foreach (PlatformIcon platformIcon in icons) platformIcon.SetTextures(background, foreground);
+            PlayerSettings.SetPlatformIcons(NamedBuildTarget.Android, kind, icons);
+        }
+#endif
     }
 
     #endregion
