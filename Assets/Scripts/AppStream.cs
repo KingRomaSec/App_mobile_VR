@@ -105,6 +105,26 @@ public static class AppStream
         }
     }
 
+    /// <summary>Pourquoi ADB par réseau n'a pas pu être rouvert : "", "permission", "android", "wifi" ou "key".</summary>
+    public static string ServerDetail
+    {
+        get
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            try
+            {
+                using (var starter = new AndroidJavaClass("com.vrkiosk.AdbStarter"))
+                {
+                    return starter.CallStatic<string>("detail");
+                }
+            }
+            catch (Exception) { return ""; }
+#else
+            return "";
+#endif
+        }
+    }
+
     public static void StartApp(int width, int height, string component)
     {
         _lastFrame = -1;

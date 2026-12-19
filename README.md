@@ -44,7 +44,9 @@ adb install -r Builds/App_mobile_VR.apk
 - **Viser** une application puis **appuyer sur le bouton du casque** pour l'ouvrir (pas de clic par fixation ici,
   pour éviter les ouvertures involontaires).
 - Si le **service d'écran virtuel** tourne (voir ci-dessous), l'application s'ouvre **dans le casque**, sur un écran
-  flottant. Sinon elle s'ouvre normalement (à plat, plein écran) ; **Retour** / **Home** ramènent au menu VR.
+  flottant. Sinon (ADB par réseau coupé, par exemple après un **redémarrage du téléphone**) un premier appui affiche
+  un message, et un second appui sur la même application l'ouvre normalement (à plat, plein écran) ;
+  **Retour** / **Home** ramènent au menu VR.
 - `Mes vidéos` ouvre la bibliothèque vidéo ci-dessous.
 
 ### Applications dans le casque (écran virtuel)
@@ -52,11 +54,17 @@ Android n'autorise pas une application ordinaire à afficher les autres applicat
 (`VRServer/`, embarqué dans l'APK) tourne avec les droits ADB, crée un écran virtuel et le transmet à l'application VR.
 L'application le **démarre elle-même** en se connectant au démon ADB du téléphone (ADB par réseau, port 5555).
 
-Mise en route (une fois, puis **après chaque redémarrage du téléphone**), téléphone branché en USB :
+Mise en route, **une fois par téléphone**, application installée et téléphone branché en USB :
 
 ```sh
-./tools/start-vr-server.sh     # = adb tcpip 5555
+./tools/start-vr-server.sh     # adb tcpip 5555 + permission WRITE_SECURE_SETTINGS pour l'application
 ```
+
+Un redémarrage du téléphone referme le port 5555. L'application le **rouvre elle-même** (Android 11+) en passant
+par le « Débogage sans fil », qu'elle active le temps de l'opération. Conditions : le téléphone doit être
+**connecté à un Wi-Fi** au lancement de l'application, et la première fois sur un réseau donné il faut accepter
+la demande Android « Autoriser le débogage sans fil sur ce réseau ? » (toujours autoriser). Sans Wi-Fi, l'accueil
+indique « affichage VR inactif » : connecter le Wi-Fi, ou relancer le script depuis le PC.
 
 - Au premier lancement de l'application, Android affiche **« Autoriser le débogage ? »** : cocher
   « Toujours autoriser » puis accepter (c'est l'application VR qui demande l'accès).

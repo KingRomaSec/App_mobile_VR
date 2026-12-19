@@ -1245,8 +1245,22 @@ public class VR360VideoPlayer : MonoBehaviour
         }
         else if (_virtualDisplayUnavailable)
         {
-            // ADB par réseau désactivé : l'application s'ouvre normalement (à plat)
-            if (!AndroidLauncher.Launch(app)) _homeStatus.text = "Impossible d'ouvrir " + app.name + ".";
+            // ADB par réseau désactivé (téléphone redémarré...) : on ne quitte pas le casque par surprise.
+            // Premier appui = explication ; second appui sur la même application = ouverture à plat.
+            if (_flatLaunchConfirm == app.Key && Time.unscaledTime < _flatLaunchConfirmUntil)
+            {
+                _flatLaunchConfirm = null;
+                if (!AndroidLauncher.Launch(app)) _homeStatus.text = "Impossible d'ouvrir " + app.name + ".";
+            }
+            else
+            {
+                _flatLaunchConfirm = app.Key;
+                _flatLaunchConfirmUntil = Time.unscaledTime + 8f;
+                _homeStatus.text = (AppStream.ServerDetail == "wifi"
+                                       ? "Affichage VR inactif : connectez le téléphone au Wi-Fi. "
+                                       : "Affichage VR inactif : relancez tools/start-vr-server.sh depuis le PC. ")
+                                 + "Appuyez encore pour ouvrir " + app.name + " hors du casque.";
+            }
         }
         else
         {
@@ -1255,6 +1269,8 @@ public class VR360VideoPlayer : MonoBehaviour
     }
 
     private bool _virtualDisplayUnavailable;
+    private string _flatLaunchConfirm;
+    private float _flatLaunchConfirmUntil;
     private string _virtualDisplayStatus = "";
 
     private string VirtualDisplayStatusText()
@@ -1263,7 +1279,13 @@ public class VR360VideoPlayer : MonoBehaviour
         switch (AppStream.ServerStatus)
         {
             case "waiting-auth": return "ACCEPTEZ « Autoriser le débogage » sur l'écran du téléphone (toujours autoriser)";
-            case "refused": return "affichage VR inactif (lancez tools/start-vr-server.sh depuis le PC)";
+            case "refused":
+                switch (AppStream.ServerDetail)
+                {
+                    case "wifi": return "affichage VR inactif : connectez le Wi-Fi (et acceptez le débogage sans fil sur ce réseau)";
+                    case "key": return "affichage VR inactif : autorisation ADB perdue (relancez tools/start-vr-server.sh depuis le PC)";
+                    default: return "affichage VR inactif (lancez tools/start-vr-server.sh depuis le PC)";
+                }
             case "error": return "affichage VR indisponible";
             default: return "affichage VR en cours de démarrage";
         }
@@ -1295,7 +1317,7 @@ public class VR360VideoPlayer : MonoBehaviour
                 yield return wait;
             }
 
-            string status = (AppStream.IsConnected ? "ok:" : "ko:") + AppStream.ServerStatus;
+            string status = (AppStream.IsConnected ? "ok:" : "ko:") + AppStream.ServerStatus + ":" + AppStream.ServerDetail;
             _virtualDisplayUnavailable = !AppStream.IsConnected && AppStream.ServerStatus == "refused";
             if (status != _virtualDisplayStatus)
             {

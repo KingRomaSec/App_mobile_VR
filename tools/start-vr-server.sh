@@ -3,9 +3,10 @@
 #
 #   ./tools/start-vr-server.sh build   compile le service dans Assets/StreamingAssets/vrserver.bin
 #                                      (embarqué dans l'APK : à refaire si VRServer/ change, avant de recompiler l'APK)
-#   ./tools/start-vr-server.sh         active ADB par réseau (port 5555) sur le téléphone branché en USB.
-#                                      L'application VR démarre ensuite le service toute seule, y compris
-#                                      après un débranchement du câble. À refaire après un redémarrage du téléphone.
+#   ./tools/start-vr-server.sh         mise en route, UNE FOIS par téléphone (branché en USB, application installée) :
+#                                      active ADB par réseau (port 5555) et autorise l'application à le rouvrir
+#                                      elle-même après un redémarrage du téléphone (via le débogage sans fil, Wi-Fi requis).
+#                                      L'application VR démarre ensuite le service toute seule.
 set -e
 cd "$(dirname "$0")/.."
 
@@ -27,6 +28,15 @@ if [ "$1" = "build" ] || [ ! -f "$JAR" ]; then
     [ "$1" = "build" ] && exit 0
 fi
 
+PACKAGE="${VR_PACKAGE:-com.DefaultCompany.App_mobile_VR}"
+if adb shell pm grant "$PACKAGE" android.permission.WRITE_SECURE_SETTINGS; then
+    # La clé ADB de l'application ne doit pas expirer après 7 jours sans utilisation
+    adb shell settings put global adb_allowed_connection_time 0
+    echo "Application autorisée à rouvrir ADB par réseau après un redémarrage du téléphone."
+else
+    echo "ATTENTION : permission non accordée (application non installée ?). Après chaque redémarrage"
+    echo "du téléphone, il faudra relancer ce script."
+fi
 adb tcpip 5555
 echo "ADB par réseau activé (port 5555). Ouvrez l'application VR : au premier lancement, acceptez"
 echo "« Autoriser le débogage ? » sur le téléphone en cochant « Toujours autoriser »."
